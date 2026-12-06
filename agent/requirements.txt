@@ -1,0 +1,5 @@
+aiortc>=1.9
+aiohttp>=3.9
+mss>=9.0
+numpy>=1.26
+dxcam>=0.0.5; sys_platform == "win32"
