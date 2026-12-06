@@ -16,6 +16,7 @@ import os
 import secrets
 import sys
 from pathlib import Path
+from typing import Callable
 from urllib.parse import urlsplit, urlunsplit
 
 # Physical-pixel coordinates for capture and input, even with display scaling on.
@@ -38,16 +39,27 @@ CONFIG_DIR = Path(os.environ.get("APPDATA", Path.home())) / "Wisp"
 CONFIG_FILE = CONFIG_DIR / "agent.json"
 
 
-def load_or_create_id() -> str:
+def load_config() -> dict:
     try:
-        agent_id = json.loads(CONFIG_FILE.read_text("utf-8"))["id"]
-        if len(agent_id) == 9 and agent_id.isdigit():
-            return agent_id
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
-    agent_id = str(100_000_000 + secrets.randbelow(900_000_000))
+        data = json.loads(CONFIG_FILE.read_text("utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_config(**changes) -> None:
+    data = load_config()
+    data.update(changes)
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    CONFIG_FILE.write_text(json.dumps({"id": agent_id}, indent=2), "utf-8")
+    CONFIG_FILE.write_text(json.dumps(data, indent=2), "utf-8")
+
+
+def load_or_create_id() -> str:
+    agent_id = str(load_config().get("id", ""))
+    if len(agent_id) == 9 and agent_id.isdigit():
+        return agent_id
+    agent_id = str(100_000_000 + secrets.randbelow(900_000_000))
+    save_config(id=agent_id)
     return agent_id
 
 
@@ -74,11 +86,23 @@ def to_ice_servers(raw: list[dict]) -> list[RTCIceServer]:
 
 
 class Agent:
-    def __init__(self, args: argparse.Namespace) -> None:
+    """Keeps a connection to the signaling server and serves viewer sessions.
+
+    on_status(event, detail) is called on the agent's event loop with:
+      "connecting" (server url), "online" (agent id), "offline" (reason),
+      "fatal" (message), "sessions" (number of connected viewers),
+      "rejected" (a wrong password was tried).
+    """
+
+    def __init__(self, args: argparse.Namespace,
+                 on_status: Callable[[str, object], None] | None = None) -> None:
         self.server = args.server
         self.agent_id = load_or_create_id()
         self.password = args.password or random_password()
         self.view_only = args.view_only
+        self.on_status = on_status or (lambda event, detail: None)
+        self.fatal: str | None = None
+        self._wake: asyncio.Event | None = None
 
         try:
             self.track = ScreenTrack(args.monitor - 1, fps=args.fps, max_width=args.max_width)
@@ -88,7 +112,7 @@ class Agent:
         self.relay = MediaRelay()
 
         self.injector = None
-        if not self.view_only:
+        if sys.platform == "win32":
             from input_win import Injector
             self.injector = Injector(self.monitor)
 
@@ -106,23 +130,53 @@ class Agent:
             await self.ws.send_json(payload)
 
     async def run(self) -> None:
-        while True:
-            try:
-                async with aiohttp.ClientSession() as session:
-                    async with session.ws_connect(self.server, heartbeat=20) as ws:
-                        self.ws = ws
-                        await self.send({"type": "register", "id": self.agent_id})
-                        async for msg in ws:
-                            if msg.type == aiohttp.WSMsgType.TEXT:
-                                self.spawn(self.on_signal(json.loads(msg.data)))
-                            elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
-                                break
-                log.warning("Lost the connection to the server. Reconnecting in 5 s...")
-            except (aiohttp.ClientError, OSError) as exc:
-                log.warning("Cannot reach %s (%s). Retrying in 5 s...", self.server, exc)
-            finally:
-                self.ws = None
-            await asyncio.sleep(5)
+        """Runs until stopped, or until the server refuses this agent (see self.fatal)."""
+        self._wake = asyncio.Event()
+        try:
+            while self.fatal is None:
+                self._wake.clear()
+                server = self.server
+                self.on_status("connecting", server)
+                try:
+                    async with aiohttp.ClientSession() as session:
+                        async with session.ws_connect(server, heartbeat=20) as ws:
+                            self.ws = ws
+                            await self.send({"type": "register", "id": self.agent_id})
+                            async for msg in ws:
+                                if msg.type == aiohttp.WSMsgType.TEXT:
+                                    self.spawn(self.on_signal(json.loads(msg.data)))
+                                elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
+                                    break
+                    reason = "Lost the connection to the server."
+                except (aiohttp.ClientError, OSError, ValueError) as exc:
+                    reason = f"Cannot reach the server ({exc.__class__.__name__})."
+                finally:
+                    self.ws = None
+                if self.fatal is not None:
+                    break
+                if server == self.server:
+                    log.warning("%s Retrying in 5 s...", reason)
+                    self.on_status("offline", reason)
+                    try:
+                        await asyncio.wait_for(self._wake.wait(), 5)
+                    except asyncio.TimeoutError:
+                        pass
+        finally:
+            await self.disconnect_all()
+
+    async def change_server(self, server: str) -> None:
+        """Switches to another signaling server right away."""
+        self.server = server
+        await self.disconnect_all()
+        if self.ws is not None:
+            await self.ws.close()
+        if self._wake is not None:
+            self._wake.set()
+
+    async def disconnect_all(self) -> None:
+        for sid in list(self.peers):
+            await self.send({"type": "bye", "to": sid})
+            await self.close_peer(sid, "ended on this computer")
 
     def spawn(self, coro) -> None:
         task = asyncio.create_task(coro)
@@ -140,6 +194,7 @@ class Agent:
             if msg.get("iceServers"):
                 self.ice_servers = to_ice_servers(msg["iceServers"])
         elif kind == "registered":
+            self.on_status("online", self.agent_id)
             if not self.announced:
                 self.announce()
                 self.announced = True
@@ -147,9 +202,12 @@ class Agent:
                 log.info("Reconnected to the server.")
         elif kind == "error":
             log.error("Server: %s", msg.get("message"))
-            if msg.get("code") == "id_taken":
-                log.error("Is another Wisp agent already running on this computer?")
-                os._exit(1)
+            if msg.get("code") in ("id_taken", "bad_id"):
+                self.fatal = (f"{msg.get('message')} Is Wisp already running on this computer?"
+                              if msg.get("code") == "id_taken" else str(msg.get("message")))
+                self.on_status("fatal", self.fatal)
+                if self.ws is not None:
+                    await self.ws.close()
         elif kind == "connect":
             await self.on_connect(str(msg.get("from")), str(msg.get("password", "")))
         elif kind == "answer":
@@ -160,6 +218,8 @@ class Agent:
             await self.close_peer(str(msg.get("from")), "viewer left")
 
     def announce(self) -> None:
+        if sys.stdout is None:  # windowed app: nothing to print to
+            return
         formatted = " ".join(self.agent_id[i:i + 3] for i in range(0, 9, 3))
         mode = "view only" if self.view_only else "full control"
         width, height = self.monitor["width"], self.monitor["height"]
@@ -183,6 +243,7 @@ class Agent:
         await self.send({"type": "auth", "to": sid, "ok": ok})
         if not ok:
             log.warning("Rejected a connection attempt with a wrong password.")
+            self.on_status("rejected", None)
             return
 
         await self.close_peer(sid, "replaced")
@@ -194,7 +255,7 @@ class Agent:
 
         @channel.on("message")
         def on_input(message) -> None:
-            if self.injector is None or not isinstance(message, str):
+            if self.view_only or self.injector is None or not isinstance(message, str):
                 return
             try:
                 self.injector.handle(json.loads(message))
@@ -206,6 +267,9 @@ class Agent:
             log.info("Session %s: %s", sid[:6], pc.connectionState)
             if pc.connectionState in ("failed", "closed"):
                 await self.close_peer(sid, pc.connectionState)
+
+            if pc.connectionState == "connected":
+                self.on_status("sessions", len(self.peers))
 
         await pc.setLocalDescription(await pc.createOffer())
         await self.send({"type": "offer", "to": sid, "sdp": pc.localDescription.sdp})
@@ -219,6 +283,7 @@ class Agent:
             self.injector.release_all()
         await pc.close()
         log.info("Session %s ended (%s).", sid[:6], reason)
+        self.on_status("sessions", len(self.peers))
 
 
 def main() -> None:
@@ -251,6 +316,9 @@ def main() -> None:
         asyncio.run(agent.run())
     except KeyboardInterrupt:
         print("\nWisp agent stopped.")
+        return
+    if agent.fatal:
+        raise SystemExit(agent.fatal)
 
 
 if __name__ == "__main__":

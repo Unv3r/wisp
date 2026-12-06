@@ -15,12 +15,14 @@ import logging
 import os
 import re
 import secrets
+import sys
 import time
 from pathlib import Path
 
 from aiohttp import WSMsgType, web
 
-STATIC_DIR = Path(__file__).parent / "static"
+# In a PyInstaller build the files are unpacked under sys._MEIPASS.
+STATIC_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).parent)) / "static"
 
 MAX_FAILED_ATTEMPTS = 5      # wrong passwords before an agent ID is locked
 LOCK_SECONDS = 60            # how long the lock lasts
