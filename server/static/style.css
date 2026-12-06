@@ -142,6 +142,55 @@ button.danger { color: var(--danger); }
   font-variant-numeric: tabular-nums;
 }
 
+#keyboard-btn[aria-pressed="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+#keybar {
+  display: flex;
+  gap: 6px;
+  padding: 6px 10px;
+  overflow-x: auto;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+#keybar button {
+  flex: none;
+  min-width: 44px;
+  padding: 8px 10px;
+  font-size: 14px;
+  touch-action: manipulation;
+}
+#keybar button.on {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+/* Invisible but focusable, so the phone keyboard can attach to it.
+   16px font keeps iOS from zooming in on focus. */
+#kbd-input {
+  position: fixed;
+  left: 0;
+  bottom: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  border: 0;
+  padding: 0;
+  resize: none;
+  font-size: 16px;
+  pointer-events: none;
+}
+
+@media (max-width: 640px) {
+  #stats { display: none; }
+  .toolbar { gap: 8px; }
+  .toolbar button { padding: 6px 9px; }
+}
+
 #stage {
   flex: 1;
   min-height: 0;

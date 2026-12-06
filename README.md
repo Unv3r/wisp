@@ -31,7 +31,8 @@ ID and password the agent shows, and you are in.
   Keys are sent as physical scan codes, so the remote keyboard layout (e.g. Turkish Q) is respected.
 - **Server** (`server/`, Python): pairs viewers with agents, relays the WebRTC handshake,
   rate-limits password guesses, and serves the browser viewer. It is tiny and stateless.
-- **Viewer** (`server/static/`): plain HTML/JS. No install; works on desktop and mobile browsers.
+- **Viewer** (`server/static/`): plain HTML/JS. No install; works on desktop and mobile browsers,
+  with an on-screen keyboard mode and Ctrl/Alt/Win/Esc/Tab/arrow keys for phones.
 
 ## Quick start (Windows)
 
@@ -96,6 +97,7 @@ The agent's ID is stored in `%APPDATA%\Wisp\agent.json` and stays the same acros
 - [ ] Tray app with ID/password window, single `.exe` installer
 - [ ] Clipboard sync and file transfer
 - [ ] Multi-monitor switching from the viewer
+- [ ] Touch drag and two-finger scroll on phones
 - [ ] Hardware video encoding (NVENC / AMF / Quick Sync)
 - [ ] Agent key pairs and a PAKE login so the server never sees the password
 - [ ] macOS and Linux input (screen sharing already works with `--view-only`)

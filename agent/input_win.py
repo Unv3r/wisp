@@ -33,7 +33,10 @@ MOUSEEVENTF_ABSOLUTE = 0x8000
 
 KEYEVENTF_EXTENDEDKEY = 0x0001
 KEYEVENTF_KEYUP = 0x0002
+KEYEVENTF_UNICODE = 0x0004
 KEYEVENTF_SCANCODE = 0x0008
+
+MAX_TEXT = 2000  # characters per "text" event
 
 SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN = 76, 77
 SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN = 78, 79
@@ -134,6 +137,33 @@ def _key(scan: int, extended: bool, up: bool) -> INPUT:
     return inp
 
 
+def _unicode(unit: int, up: bool) -> INPUT:
+    flags = KEYEVENTF_UNICODE | (KEYEVENTF_KEYUP if up else 0)
+    inp = INPUT(type=INPUT_KEYBOARD)
+    inp.ki = KEYBDINPUT(0, unit, flags, 0, 0)
+    return inp
+
+
+def type_text(text: str) -> None:
+    """Types text as Unicode characters, independent of the keyboard layout.
+
+    Used for phone keyboards, which report characters rather than physical keys.
+    """
+    for ch in text[:MAX_TEXT]:
+        if ch == "\n":
+            scan = _SCAN["Enter"]
+            _send(_key(*scan, up=False), _key(*scan, up=True))
+        elif ch == "\t":
+            scan = _SCAN["Tab"]
+            _send(_key(*scan, up=False), _key(*scan, up=True))
+        elif ch == "\r":
+            continue
+        else:
+            data = ch.encode("utf-16-le")
+            units = [int.from_bytes(data[i:i + 2], "little") for i in range(0, len(data), 2)]
+            _send(*[_unicode(u, up=False) for u in units], *[_unicode(u, up=True) for u in units])
+
+
 class Injector:
     """Applies viewer input events to the captured monitor."""
 
@@ -181,6 +211,8 @@ class Injector:
                 _send(_mouse(MOUSEEVENTF_WHEEL, data=round(-dy * WHEEL_DELTA / 100)))
             if dx:
                 _send(_mouse(MOUSEEVENTF_HWHEEL, data=round(dx * WHEEL_DELTA / 100)))
+        elif kind == "text":
+            type_text(str(event.get("s", "")))
         elif kind in ("kd", "ku"):
             code = str(event.get("c", ""))
             spec = _SCAN.get(code)

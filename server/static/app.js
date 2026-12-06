@@ -42,6 +42,7 @@ function showSession() {
 
 function endSession(reason = '', kind = '') {
   releaseAll();
+  if (keyboardOpen) setKeyboard(false);
   active = false;
   clearInterval(statsTimer);
   $('stats').textContent = '';
@@ -248,7 +249,7 @@ video.addEventListener('mousedown', (e) => {
   const p = remotePoint(e);
   if (!p) return;
   e.preventDefault();
-  video.focus();
+  if (!keyboardOpen) video.focus();  // keep the phone keyboard up while tapping
   pressedButtons.add(e.button);
   send({ t: 'md', b: e.button, ...p });
 });
@@ -286,6 +287,112 @@ function releaseAll() {
   pressedButtons.forEach((b) => send({ t: 'mu', b }));
   pressedKeys.clear();
   pressedButtons.clear();
+  releaseModifiers();
 }
+
+// ---------------------------------------------------------------- phone keyboard
+//
+// Phone keyboards do not report physical keys (KeyboardEvent.code is empty and
+// words are composed with autocorrect), so instead we watch a hidden textarea
+// and forward whatever changed in it: deleted characters become Backspace,
+// new characters are typed on the remote computer as Unicode text.
+
+const kbd = $('kbd-input');
+const keybar = $('keybar');
+const kbdButton = $('keyboard-btn');
+const PAD = '    ';  // leading filler so Backspace always has something to delete
+let keyboardOpen = false;
+let composing = false;
+let kbdValue = PAD;
+const heldModifiers = new Set();
+
+function resetKbd() {
+  kbd.value = kbdValue = PAD;
+  kbd.setSelectionRange(PAD.length, PAD.length);
+}
+
+function setKeyboard(open) {
+  keyboardOpen = open;
+  keybar.hidden = !open;
+  kbdButton.setAttribute('aria-pressed', String(open));
+  if (open) {
+    resetKbd();
+    kbd.focus();
+  } else {
+    kbd.blur();
+    releaseModifiers();
+  }
+}
+
+function releaseModifiers() {
+  heldModifiers.forEach((c) => send({ t: 'ku', c }));
+  heldModifiers.clear();
+  keybar.querySelectorAll('[data-mod]').forEach((b) => b.classList.remove('on'));
+}
+
+function tapKey(code) {
+  send({ t: 'kd', c: code });
+  send({ t: 'ku', c: code });
+  releaseModifiers();
+}
+
+function sendText(text) {
+  // With Ctrl/Alt/Win held, send real keys so shortcuts like Ctrl+C work.
+  if (heldModifiers.size && text.length === 1) {
+    const ch = text.toUpperCase();
+    if (/[A-Z]/.test(ch)) return tapKey('Key' + ch);
+    if (/[0-9]/.test(ch)) return tapKey('Digit' + ch);
+    if (ch === ' ') return tapKey('Space');
+  }
+  send({ t: 'text', s: text });
+  releaseModifiers();
+}
+
+kbdButton.addEventListener('click', () => setKeyboard(!keyboardOpen));
+// Keep focus (and the phone keyboard) on the textarea when the toolbar buttons are tapped.
+for (const el of [kbdButton, keybar]) el.addEventListener('mousedown', (e) => e.preventDefault());
+
+kbd.addEventListener('compositionstart', () => { composing = true; });
+kbd.addEventListener('compositionend', () => { composing = false; });
+
+kbd.addEventListener('input', () => {
+  const now = kbd.value;
+  let same = 0;
+  const limit = Math.min(now.length, kbdValue.length);
+  while (same < limit && now[same] === kbdValue[same]) same++;
+  const deleted = kbdValue.length - same;
+  const added = now.slice(same);
+  kbdValue = now;
+
+  for (let i = 0; i < deleted; i++) tapKey('Backspace');
+  if (added) sendText(added);
+  if (!composing && (now.length < PAD.length || now.length > 200 || added.includes('\n'))) resetKbd();
+});
+
+kbd.addEventListener('blur', () => {
+  // The user closed the phone keyboard with its own button.
+  if (keyboardOpen && document.activeElement !== kbd) setTimeout(() => {
+    if (document.activeElement !== kbd) setKeyboard(false);
+  }, 300);
+});
+
+keybar.addEventListener('click', (e) => {
+  const button = e.target.closest('button');
+  if (!button) return;
+  const mod = button.dataset.mod;
+  if (mod) {
+    if (heldModifiers.delete(mod)) {
+      send({ t: 'ku', c: mod });
+      button.classList.remove('on');
+    } else {
+      heldModifiers.add(mod);
+      send({ t: 'kd', c: mod });
+      button.classList.add('on');
+    }
+  } else if (button.dataset.key) {
+    tapKey(button.dataset.key);
+  }
+  if (keyboardOpen) kbd.focus();
+});
 window.addEventListener('blur', releaseAll);
 document.addEventListener('visibilitychange', () => { if (document.hidden) releaseAll(); });

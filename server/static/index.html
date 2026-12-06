@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Wisp</title>
   <link rel="icon" href="/static/logo.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/style.css?v=2">
 </head>
 <body>
   <main id="connect-view">
@@ -36,14 +36,30 @@
       <strong id="session-label"></strong>
       <span id="stats"></span>
       <span class="spacer"></span>
+      <button id="keyboard-btn" type="button" aria-pressed="false">Keyboard</button>
       <button id="fullscreen-btn" type="button">Full screen</button>
       <button id="disconnect-btn" type="button" class="danger">Disconnect</button>
     </header>
+    <div id="keybar" hidden>
+      <button type="button" data-mod="ControlLeft">Ctrl</button>
+      <button type="button" data-mod="AltLeft">Alt</button>
+      <button type="button" data-mod="MetaLeft">Win</button>
+      <button type="button" data-key="Escape">Esc</button>
+      <button type="button" data-key="Tab">Tab</button>
+      <button type="button" data-key="ArrowLeft" aria-label="Left">←</button>
+      <button type="button" data-key="ArrowUp" aria-label="Up">↑</button>
+      <button type="button" data-key="ArrowDown" aria-label="Down">↓</button>
+      <button type="button" data-key="ArrowRight" aria-label="Right">→</button>
+      <button type="button" data-key="Delete">Del</button>
+    </div>
+    <!-- Focusing this opens the phone's on-screen keyboard; what is typed is forwarded as text. -->
+    <textarea id="kbd-input" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"
+              aria-label="Type on the remote computer"></textarea>
     <div id="stage">
       <video id="screen" autoplay playsinline muted tabindex="0"></video>
     </div>
   </section>
 
-  <script type="module" src="/static/app.js"></script>
+  <script type="module" src="/static/app.js?v=2"></script>
 </body>
 </html>
