@@ -15,17 +15,22 @@ import logging.handlers
 import queue
 import sys
 import threading
+import time
 import tkinter as tk
+import webbrowser
 from tkinter import messagebox
 from urllib.parse import urlsplit, urlunsplit
 
+import updater
 import wisp_agent  # sets DPI awareness before any window exists
 from capture import tune_encoders
 from icon import DOT_GREEN, make_icon
+from version import __version__
 from wisp_agent import CONFIG_DIR, Agent, load_config, random_password, save_config, viewer_url
 
 APP_NAME = "Wisp"
 DEFAULT_SERVER = "ws://localhost:8080/ws"
+UPDATE_DIR = CONFIG_DIR / "update"
 
 BG = "#0d1017"
 PANEL = "#151a24"
@@ -55,14 +60,20 @@ def normalize_server(raw: str) -> str:
     return urlunsplit((scheme, parts.netloc, path, "", ""))
 
 
-def single_instance() -> object | None:
-    """Returns a mutex handle, or None if Wisp is already running."""
+def single_instance() -> int | None:
+    """Returns a mutex handle (0 off Windows), or None if Wisp is already running."""
     if sys.platform != "win32":
-        return object()
+        return 0
     handle = ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\WispAgentApp")
     if ctypes.windll.kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+        ctypes.windll.kernel32.CloseHandle(handle)
         return None
     return handle
+
+
+def release_instance(handle: int | None) -> None:
+    if handle and sys.platform == "win32":
+        ctypes.windll.kernel32.CloseHandle(handle)
 
 
 def setup_logging() -> None:
@@ -109,8 +120,12 @@ class AgentThread:
 
 
 class WispWindow:
-    def __init__(self, root: tk.Tk, worker: AgentThread, events: queue.Queue) -> None:
+    def __init__(self, root: tk.Tk, worker: AgentThread, events: queue.Queue, mutex: int | None = None) -> None:
         self.root = root
+        self.mutex = mutex
+        self.update_info: updater.UpdateInfo | None = None
+        self.update_busy = False
+        self.install_when_found = False  # set by --update
         self.worker = worker
         self.agent = worker.agent
         self.events = events
@@ -208,13 +223,22 @@ class WispWindow:
         self._update_viewer_hint()
 
         footer = tk.Frame(root, bg=BG)
-        footer.pack(fill="x", pady=(14, 20), **pad)
+        footer.pack(fill="x", pady=(14, 14), **pad)
         self.session_text = tk.Label(footer, text="No one is connected.", font=("Segoe UI", 10),
                                      fg=MUTED, bg=BG)
         self.session_text.pack(side="left")
         self.end_button = self._button(footer, "End sessions", self.end_sessions, danger=True)
         self.end_button.config(state="disabled", disabledforeground=MUTED)
         self.end_button.pack(side="right")
+
+        tk.Frame(root, bg=LINE, height=1).pack(fill="x", **pad)
+        about = tk.Frame(root, bg=BG)
+        about.pack(fill="x", pady=(8, 14), **pad)
+        tk.Label(about, text=f"Wisp {__version__}", font=("Segoe UI", 9), fg=MUTED, bg=BG).pack(side="left")
+        self.update_link = tk.Label(about, text="Check for updates", font=("Segoe UI", 9, "underline"),
+                                    fg=MUTED, bg=BG, cursor="hand2")
+        self.update_link.pack(side="right")
+        self.update_link.bind("<Button-1>", lambda _e: self.on_update_link())
 
     def _field(self, parent, label, value, font, buttons):
         row = tk.Frame(parent, bg=PANEL)
@@ -293,7 +317,9 @@ class WispWindow:
         self.root.after(150, self._poll_events)
 
     def _on_event(self, event: str, detail) -> None:
-        if event == "connecting":
+        if event.startswith("update_"):
+            self._on_update_event(event, detail)
+        elif event == "connecting":
             self._set_status(WARN, "Connecting…")
         elif event == "online":
             self._set_status(OK, "Ready")
@@ -317,6 +343,135 @@ class WispWindow:
                 self.end_button.config(state="disabled")
             if self.tray is not None:
                 self.tray.icon = make_icon(64, DOT_GREEN if self.sessions else None)
+
+    # ------------------------------------------------------------------ updates
+
+    def _set_update_link(self, text: str, color: str = MUTED, bold: bool = False) -> None:
+        weight = "bold" if bold else "normal"
+        self.update_link.config(text=text, fg=color, font=("Segoe UI", 9, weight, "underline"))
+
+    def check_for_updates(self, user: bool) -> None:
+        """Checks GitHub in the background. user=False is the quiet daily check."""
+        if self.update_busy:
+            return
+        self.update_busy = True
+        if user:
+            self._set_update_link("Checking…")
+
+        def run() -> None:
+            try:
+                info = updater.check()
+                save_config(last_update_check=time.time())
+                self.events.put(("update_checked", (info, user)))
+            except Exception as exc:
+                log.warning("Update check failed: %s", exc)
+                self.events.put(("update_check_failed", (str(exc), user)))
+
+        threading.Thread(target=run, name="wisp-update-check", daemon=True).start()
+
+    def schedule_auto_check(self) -> None:
+        config = load_config()
+        if config.get("auto_update_check", True) and updater.due_for_check(config.get("last_update_check")):
+            self.root.after(8000, lambda: self.check_for_updates(user=False))
+        # Check again later for apps left running in the tray for days.
+        self.root.after(6 * 3600 * 1000, self.schedule_auto_check)
+
+    def on_update_link(self) -> None:
+        if self.update_busy:
+            return
+        if self.update_info is None:
+            self.check_for_updates(user=True)
+        else:
+            self.install_update()
+
+    def install_update(self, confirm: bool = True) -> None:
+        info = self.update_info
+        if info is None:
+            return
+        reason = updater.cannot_self_update()
+        if not confirm and reason:
+            log.warning("Cannot update: %s", reason)
+            return
+        if confirm:
+            self.show()
+        if reason:
+            if messagebox.askyesno(APP_NAME, f"{reason}\n\nOpen the download page?", parent=self.root):
+                webbrowser.open(info.page_url)
+            return
+        warning = "\n\nThe active session will end." if self.sessions else ""
+        if confirm and not messagebox.askyesno(
+                APP_NAME,
+                f"Update Wisp from {__version__} to {info.version}?\n\n"
+                f"Wisp downloads the new version from GitHub, checks it, and restarts. "
+                f"Your ID and settings stay the same.{warning}", parent=self.root):
+            return
+        self.update_busy = True
+        self._set_update_link("Downloading…", ACCENT)
+
+        def progress(fraction: float) -> None:
+            self.events.put(("update_progress", fraction))
+
+        def run() -> None:
+            try:
+                path = updater.download(info, UPDATE_DIR, progress)
+                self.events.put(("update_downloaded", path))
+            except Exception as exc:
+                log.warning("Update download failed: %s", exc)
+                self.events.put(("update_failed", str(exc)))
+
+        threading.Thread(target=run, name="wisp-update-download", daemon=True).start()
+
+    def _on_update_event(self, event: str, detail) -> None:
+        if event == "update_checked":
+            self.update_busy = False
+            info, user = detail
+            self.update_info = info
+            if info is None:
+                if user:
+                    self._set_update_link("Wisp is up to date")
+                    self.root.after(4000, lambda: self.update_info is None and not self.update_busy
+                                    and self._set_update_link("Check for updates"))
+                return
+            self._set_update_link(f"Update to {info.version}", ACCENT, bold=True)
+            if self.install_when_found:
+                self.install_update(confirm=False)
+                return
+            config = load_config()
+            if config.get("notified_update") != info.version:
+                save_config(notified_update=info.version)
+                self.notify(f"Wisp {info.version} is available. Open Wisp to update.")
+        elif event == "update_check_failed":
+            self.update_busy = False
+            message, user = detail
+            if user and not self.install_when_found:
+                self._set_update_link("Check for updates")
+                messagebox.showwarning(APP_NAME, f"Could not check for updates.\n\n{message}", parent=self.root)
+        elif event == "update_progress":
+            self._set_update_link(f"Downloading… {int(detail * 100)}%", ACCENT)
+        elif event == "update_failed":
+            self.update_busy = False
+            self._set_update_link(f"Update to {self.update_info.version}" if self.update_info else
+                                  "Check for updates", ACCENT, bold=True)
+            messagebox.showerror(APP_NAME, f"The update failed.\n\n{detail}", parent=self.root)
+        elif event == "update_downloaded":
+            self._set_update_link("Restarting…", ACCENT)
+            self.root.update_idletasks()
+            self.restart_into(detail)
+
+    def restart_into(self, downloaded) -> None:
+        """Stops everything, swaps in the new exe and starts it."""
+        self.worker.stop()
+        if self.tray is not None:
+            self.tray.stop()
+        release_instance(self.mutex)  # let the new copy start right away
+        try:
+            updater.apply_and_restart(downloaded)
+        except Exception as exc:
+            log.exception("Could not apply the update")
+            messagebox.showerror(APP_NAME, f"The update could not be installed: {exc}\n\n"
+                                           "Wisp will close; start it again to keep using this version.",
+                                 parent=self.root)
+        self.root.destroy()
 
     def notify(self, message: str) -> None:
         if self.tray is not None and self.root.state() == "withdrawn":
@@ -367,6 +522,16 @@ class WispWindow:
 
 def main() -> None:
     setup_logging()
+    for arg in sys.argv[1:]:
+        if arg.startswith("--wait="):
+            try:
+                updater.wait_for_process(int(arg[7:]))
+            except ValueError:
+                pass
+    updated = "--updated" in sys.argv[1:]
+    updater.clean_up(UPDATE_DIR)
+    log.info("Wisp %s starting%s", __version__, " after an update" if updated else "")
+
     mutex = single_instance()
     if mutex is None:
         root = tk.Tk()
@@ -396,11 +561,19 @@ def main() -> None:
         return
 
     root = tk.Tk()
-    window = WispWindow(root, worker, events)
+    window = WispWindow(root, worker, events, mutex)
     worker.start()
     window.attach_tray()
+    if updated:
+        root.after(1500, lambda: window.tray and window.tray.notify(f"Wisp was updated to {__version__}.",
+                                                                    APP_NAME))
+    if "--update" in sys.argv[1:]:
+        # Unattended update: check now and install a newer version without asking.
+        window.install_when_found = True
+        root.after(2000, lambda: window.check_for_updates(user=True))
+    else:
+        window.schedule_auto_check()
     root.mainloop()
-    del mutex
 
 
 if __name__ == "__main__":

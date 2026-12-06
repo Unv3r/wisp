@@ -18,6 +18,14 @@ Get both files from the [latest release](../../releases/latest). No Python or in
 In Wisp's window, set **Server** to the server's address (for example `192.168.1.10:8080`) and
 press Apply. Windows Firewall may ask to allow WispServer on private networks.
 
+### Updates
+
+Wisp checks GitHub for a new release about once a day (and when you click **Check for updates**
+at the bottom of its window). When one is out, the link turns into **Update to x.y.z**: Wisp
+downloads the new `Wisp.exe`, verifies it against the SHA-256 digest GitHub publishes for the
+release asset, swaps it in and restarts. The ID and settings stay the same. `Wisp.exe --update`
+does the same without asking, for scripted installs.
+
 > The executables are new and unsigned, so Windows SmartScreen may warn on first run
 > ("More info" → "Run anyway"). Prefer to build them yourself? See [Building](#building).
 
@@ -93,6 +101,10 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 
 This creates `dist\Wisp.exe` and `dist\WispServer.exe` with PyInstaller.
 
+To release: bump `agent/version.py`, build, and publish a GitHub release tagged `v<version>`
+with `Wisp.exe` attached under exactly that name. The self-updater only accepts a `Wisp.exe`
+asset from this repository that has a SHA-256 digest.
+
 ## Connecting over the internet
 
 - Put the server on a machine with a public address (a small VPS is plenty) and **serve it over
@@ -117,6 +129,7 @@ This creates `dist\Wisp.exe` and `dist\WispServer.exe` with PyInstaller.
 
 - [ ] Windows service mode, so UAC prompts, the lock screen and elevated windows can be controlled
 - [x] Tray app with ID/password window, single `.exe`
+- [x] Self-update from GitHub Releases
 - [ ] Code-signed executables and an installer with auto-start
 - [ ] Clipboard sync and file transfer
 - [ ] Multi-monitor switching from the viewer
