@@ -2,17 +2,24 @@
 
 **Free, open-source remote desktop.** Lightweight, no accounts, no subscriptions.
 
-Run the agent on the computer you want to reach. Open the viewer in any browser, enter the
-ID and password the agent shows, and you are in.
+Run Wisp on the computer you want to reach. Open the viewer in any browser, enter the
+ID and password Wisp shows, and you are in.
 
-```
-  Wisp agent is online
-  --------------------------------------
-  ID:        394 774 450
-  Password:  k7m2qp
-  Viewer:    http://localhost:8080/
-  --------------------------------------
-```
+## Download (Windows)
+
+Get both files from the [latest release](../../releases/latest). No Python or installer needed.
+
+- **`Wisp.exe`**: run it on the computer to share. A small window shows its ID and password;
+  closing the window keeps Wisp running in the system tray. You can turn remote control off,
+  see who is connected and end sessions from there.
+- **`WispServer.exe`**: run it once, on any machine both sides can reach (on a home network
+  that can be the shared computer itself). Viewers then open `http://<that machine's address>:8080`.
+
+In Wisp's window, set **Server** to the server's address (for example `192.168.1.10:8080`) and
+press Apply. Windows Firewall may ask to allow WispServer on private networks.
+
+> The executables are new and unsigned, so Windows SmartScreen may warn on first run
+> ("More info" → "Run anyway"). Prefer to build them yourself? See [Building](#building).
 
 ## How it works
 
@@ -34,7 +41,7 @@ ID and password the agent shows, and you are in.
 - **Viewer** (`server/static/`): plain HTML/JS. No install; works on desktop and mobile browsers,
   with an on-screen keyboard mode and Ctrl/Alt/Win/Esc/Tab/arrow keys for phones.
 
-## Quick start (Windows)
+## Running from source
 
 Requires Python 3.10+.
 
@@ -49,7 +56,13 @@ Start the server (once, anywhere both computers can reach):
 .venv\Scripts\python server\server.py
 ```
 
-Start the agent on the computer to share:
+Start the app (window and tray icon) on the computer to share:
+
+```powershell
+.venv\Scripts\python agent\wisp_app.py
+```
+
+or the console-only agent:
 
 ```powershell
 .venv\Scripts\python agent\wisp_agent.py --server ws://SERVER-ADDRESS:8080/ws
@@ -69,7 +82,16 @@ Then open `http://SERVER-ADDRESS:8080` on any device and connect.
 | `--max-bitrate MBPS` | `8` | video bitrate cap |
 | `--view-only` | off | share the screen, ignore remote input |
 
-The agent's ID is stored in `%APPDATA%\Wisp\agent.json` and stays the same across restarts.
+The ID and the app's settings are stored in `%APPDATA%\Wisp\agent.json`; the ID stays the same
+across restarts. The app logs to `%APPDATA%\Wisp\wisp.log`.
+
+## Building
+
+```powershell
+powershell -ExecutionPolicy Bypass -File build.ps1
+```
+
+This creates `dist\Wisp.exe` and `dist\WispServer.exe` with PyInstaller.
 
 ## Connecting over the internet
 
@@ -94,7 +116,8 @@ The agent's ID is stored in `%APPDATA%\Wisp\agent.json` and stays the same acros
 ## Current limitations / roadmap
 
 - [ ] Windows service mode, so UAC prompts, the lock screen and elevated windows can be controlled
-- [ ] Tray app with ID/password window, single `.exe` installer
+- [x] Tray app with ID/password window, single `.exe`
+- [ ] Code-signed executables and an installer with auto-start
 - [ ] Clipboard sync and file transfer
 - [ ] Multi-monitor switching from the viewer
 - [ ] Touch drag and two-finger scroll on phones
